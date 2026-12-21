@@ -82,6 +82,15 @@ def create_test_dose(model, testDose, testParams, planNum, scanNum, planC):
     return modelCpy, testPlanC
 
 
+def model_hyper_params(model):
+    """Every hyperparameter a model declares: its stored value, or the first
+    allowed value when the file leaves it unset (hyperparameters are not
+    defaulted from the file)."""
+    return {name: entry['val'] if entry.get('val') is not None
+            else next(iter(entry['desc'].values()))
+            for name, entry in model.get('hyperParameters', {}).items()}
+
+
 def run_config(model, testDoses, testFrx, testParams, testType, refVals):
     #testFrxType: fNUmIn, fSizeIn
     #testType: ntpc, fraction_correct
@@ -107,12 +116,15 @@ def run_config(model, testDoses, testFrx, testParams, testType, refVals):
         if testType == 'ntcp':
 
             if testFrxType == 'frxsize':
-                testVal = dosimetric_models.run(modelCpy, testDoseIdx, testPlanC, fSizeIn=testFrx[testNum], mode='test')
+                testVal = dosimetric_models.run(modelCpy, testDoseIdx, testPlanC, fSizeIn=testFrx[testNum],
+                                                hyperParams=model_hyper_params(modelCpy), mode='test')
             elif testFrxType == 'frxnum':
-                testVal = dosimetric_models.run(modelCpy, testDoseIdx, testPlanC, fNumIn=testFrx[testNum], mode='test')
+                testVal = dosimetric_models.run(modelCpy, testDoseIdx, testPlanC, fNumIn=testFrx[testNum],
+                                                hyperParams=model_hyper_params(modelCpy), mode='test')
             else:
                 # No fractionation correction
-                testVal = dosimetric_models.run(modelCpy, testDoseIdx, testPlanC, mode='test')
+                testVal = dosimetric_models.run(modelCpy, testDoseIdx, testPlanC,
+                                                hyperParams=model_hyper_params(modelCpy), mode='test')
 
         elif testType == 'fraction_correct':
 
@@ -334,7 +346,8 @@ def test_run_from_predictors_every_builtin_model():
     import json
     for name in dosimetric_models.listModels():
         with open(dosimetric_models.mapModelToFile(name)) as f:
-            params = json.load(f)['parameters']
+            model = json.load(f)
+        params = model['parameters']
         predictors = {f'{struct} {metric}': 30.0
                       for struct, metrics in params['structures'].items() for metric in metrics}
         # Predictors that accept only certain values declare them in 'desc';
@@ -343,8 +356,17 @@ def test_run_from_predictors_every_builtin_model():
                            for key, entry in params.items()
                            if key != 'structures' and isinstance(entry, dict)
                            and entry.get('val', 0) is None})
-        ntcp = float(dosimetric_models.runFromPredictors(name, predictors))
-        assert 0.0 <= ntcp <= 1.0, name
+        hyperParams = model_hyper_params(model)
+        ntcp, returned = dosimetric_models.runFromPredictors(name, predictors,
+                                                             hyperParams=hyperParams,
+                                                             returnPredictors=True)
+        assert 0.0 <= float(ntcp) <= 1.0, name
+        # The returned dict, split by type, must reproduce the same value
+        again = dosimetric_models.runFromPredictors(
+            name,
+            {key: val for key, val in returned.items() if val['type'] == 'predictor'},
+            hyperParams={key: val for key, val in returned.items() if val['type'] == 'hyperparameter'})
+        np.testing.assert_allclose(again, ntcp, rtol=0, atol=1e-12)
 
 
 def test_lkb_from_supplied_geud():

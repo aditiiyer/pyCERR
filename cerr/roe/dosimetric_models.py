@@ -27,7 +27,7 @@ DVH_METRICS = {"meanDose": meanDose, "minDose": minDose, "maxDose": maxDose, "Dx
 # ============================================
 # Functional forms
 #==============================================
-def linearFn(paramDict, doseBinsV, volHistV, returnPredictors=False):
+def linearFn(paramDict, doseBinsV, volHistV, hyperParams=None, returnPredictors=False):
     """
     Evaluate linear dosimetric model.
 
@@ -62,10 +62,13 @@ def linearFn(paramDict, doseBinsV, volHistV, returnPredictors=False):
     #Compute NTCP
     ntcp = intercept + sum
 
-    return (ntcp, predictorsDict) if returnPredictors else ntcp
+    if returnPredictors:
+        return ntcp, {**assignType(predictorsDict, 'predictor'),
+                      **assignType(hyperParams, 'hyperparameter')}
+    return ntcp
 
 
-def LKBFn(paramDict, doseBinsV, volHistV, returnPredictors=False):
+def LKBFn(paramDict, doseBinsV, volHistV, hyperParams=None, returnPredictors=False):
     """
     Evaluate LKB model.
 
@@ -99,10 +102,13 @@ def LKBFn(paramDict, doseBinsV, volHistV, returnPredictors=False):
 
     predictorsDict = {f"{structName} {predictorName}": equivDose}
 
-    return (ntcp, predictorsDict) if returnPredictors else ntcp
+    if returnPredictors:
+        return ntcp, {**assignType(predictorsDict, 'predictor'),
+                      **assignType(hyperParams, 'hyperparameter')}
+    return ntcp
 
 
-def logitFn(paramDict, doseBinList, volHistList, returnPredictors=False):
+def logitFn(paramDict, doseBinList, volHistList, hyperParams=None, returnPredictors=False):
     """
     Evaluate logistic dosimetric model.
 
@@ -179,11 +185,12 @@ def logitFn(paramDict, doseBinList, volHistList, returnPredictors=False):
     ntcp = 1 / (1 + np.exp(-gx))
 
     if returnPredictors:
-        return ntcp, dict(zip(names, x))
+        return ntcp, {**assignType(dict(zip(names, x)), 'predictor'),
+                      **assignType(hyperParams, 'hyperparameter')}
     return ntcp
 
 
-def appeltLogit(paramDict, doseBinList, volHistList, returnPredictors=False):
+def appeltLogit(paramDict, doseBinList, volHistList, hyperParams=None, returnPredictors=False):
     """
     Evaluate appelt-corrected logistic model.
 
@@ -195,6 +202,9 @@ def appeltLogit(paramDict, doseBinList, volHistList, returnPredictors=False):
           paramDict: Dictionary specifying predictors and associated coefficients.
           doseBinList: List of dose bins.
           volHistList: List of volumes corresponding to dose bins.
+          hyperParams: Dictionary of hyperparameters:
+                     - 'appeltMod': set to 'Yes' to adjust D50 and gamma50 by the
+                     odds ratios of the clinical risk factors.
           returnPredictors: Set to True to also return the predictor values used.
 
     Returns:
@@ -255,7 +265,8 @@ def appeltLogit(paramDict, doseBinList, volHistList, returnPredictors=False):
 
     # Apply Appelt modification
     predictorsDict = {}
-    if 'appeltMod' in paramDict and paramDict['appeltMod']['val'].lower() == 'yes':
+    appeltMod = str((hyperParams or {}).get('appeltMod') or '')
+    if appeltMod.lower() == 'yes':
             D50_0 = paramDict['D50_0']['val']
             gamma50_0 = paramDict['gamma50_0']['val']
 
@@ -268,8 +279,9 @@ def appeltLogit(paramDict, doseBinList, volHistList, returnPredictors=False):
             for name, paramVal in zip(nameList, paramList):
                 predictorsDict[name] = paramVal
     else:
-            D50 = paramDict['D50']['val']
-            gamma50 = paramDict['gamma50']['val']
+            # Unmodified dose-response
+            D50 = paramDict['D50']['val'] if 'D50' in paramDict else paramDict['D50_0']['val']
+            gamma50 = paramDict['gamma50']['val'] if 'gamma50' in paramDict else paramDict['gamma50_0']['val']
 
     # Compute mean dose if not supplied
     structName = next(iter(paramDict['structures']))
@@ -281,22 +293,26 @@ def appeltLogit(paramDict, doseBinList, volHistList, returnPredictors=False):
 
     predictorsDict[f"{structName} meanDose"] = md
 
-    return (ntcp, predictorsDict) if returnPredictors else ntcp
+    if returnPredictors:
+        return ntcp, {**assignType(predictorsDict, 'predictor'),
+                      **assignType(hyperParams, 'hyperparameter')}
+    return ntcp
 
 
-def coxFn(paramDict, doseBinList, volHistList, returnPredictors=False):
+def coxFn(paramDict, doseBinList, volHistList, hyperParams=None, returnPredictors=False):
     """
     Evaluate Cox Proportional Hazards model.
 
     Args:
           paramDict: Dictionary specifying baseline hazard, predictors and coefficients.
-                     - 'outputType' [optional]:  selects what is returned:
-                     'hazard', 'survival', or (default) the actuarial probability.
-                     - Known baseline hazards at fixed follow-up times can be applied
-                     by specifying baselineHazard as 'valByTime', keyed by time, along with timeMonths.
-                     -'timeMonths': predictor used to select teh baseline hazard (weight:0).
+                     Known baseline hazards at fixed follow-up times can be applied
+                     by specifying baselineHazard as 'valByTime', keyed by time.
           doseBinList: List of dose bins for input structures.
           volHistList: List of volumes corresponding to dose bins.
+          hyperParams: Dictionary of hyperparameters:
+                     - 'timeMonths': selects the baseline hazard from 'valByTime'.
+                     - 'outputType' [optional]: selects what is returned:
+                     'hazard', 'survival', or (default) the actuarial probability.
           returnPredictors: Set to True to also return the predictor values used.
 
     Returns:
@@ -366,7 +382,7 @@ def coxFn(paramDict, doseBinList, volHistList, returnPredictors=False):
     if 'valByTime' in hazardS:
         hazardByTime = {float(t): h for t, h in hazardS['valByTime'].items()}
         validTimes = ', '.join(f'{t:g}' for t in sorted(hazardByTime))
-        timeVal = paramDict.get('timeMonths', {}).get('val')
+        timeVal = (hyperParams or {}).get('timeMonths')
         try:
             timeKey = float(timeVal)
         except (TypeError, ValueError):
@@ -392,20 +408,22 @@ def coxFn(paramDict, doseBinList, volHistList, returnPredictors=False):
     xV.pop(idx)
     nameList.pop(idx)
 
-    outType = paramDict.get('outputType', {}).get('val', '').lower()
+    outType = str((hyperParams or {}).get('outputType') or '').lower()
     if outType == 'hazard':
         outVal = _calcHazard(H0, np.array(betaV), np.array(xV))
     elif outType == 'survival':
         outVal = 1 - _calcPa(H0, np.array(betaV), np.array(xV))
     else:
+        # 'probability' (or unset): actuarial probability
         outVal = _calcPa(H0, np.array(betaV), np.array(xV))
 
     if returnPredictors:
-        return outVal, dict(zip(nameList, xV))
+        return outVal, {**assignType(dict(zip(nameList, xV)), 'predictor'),
+                        **assignType(hyperParams, 'hyperparameter')}
     return outVal
 
 
-def biexpFn(paramDict, doseBinList, volHistList, returnPredictors=False):
+def biexpFn(paramDict, doseBinList, volHistList, hyperParams=None, returnPredictors=False):
     """
     Evaluate bi-exponential model.
 
@@ -481,11 +499,12 @@ def biexpFn(paramDict, doseBinList, volHistList, returnPredictors=False):
     ntcp = 0.5 * (np.exp(-weights[0] * predictors[0]) + np.exp(-weights[1] * predictors[1]))
 
     if returnPredictors:
-        return ntcp, dict(zip(names, predictors))
+        return ntcp, {**assignType(dict(zip(names, predictors)), 'predictor'),
+                      **assignType(hyperParams, 'hyperparameter')}
     return ntcp
 
 
-def lungBED(paramDict, doseBinsV, volHistV, returnPredictors=False):
+def lungBED(paramDict, doseBinsV, volHistV, hyperParams=None, returnPredictors=False):
     """
     Function to compute lung BED.
     Ref. Comparison Between Mechanistic Radiobiological Modeling vs. Fowler BED Equation in Evaluating
@@ -531,10 +550,13 @@ def lungBED(paramDict, doseBinsV, volHistV, returnPredictors=False):
 
     predictorsDict = {'frxSize': d, 'numFractions': n}
 
-    return (bed, predictorsDict) if returnPredictors else bed
+    if returnPredictors:
+        return bed, {**assignType(predictorsDict, 'predictor'),
+                     **assignType(hyperParams, 'hyperparameter')}
+    return bed
 
 
-def lungTCP(paramDict, doseBinsV, volHistV, returnPredictors=False):
+def lungTCP(paramDict, doseBinsV, volHistV, hyperParams=None, returnPredictors=False):
     """
     Function to compute lung TCP.
     Ref. Jeong J. et al. Modeling the cellular response of lung cancer to radiation therapy for a
@@ -973,12 +995,8 @@ def listModels():
 def mapModelToFile(modelName):
     """
     Accept a model name and return path to JSON parameter file.
-
     Args:
         modelName (str) : Name of dosimetric model.
-
-    Returns:
-        str : Path to JSON parameter file.
     """
 
     # Treat as a model name
@@ -991,13 +1009,9 @@ def mapModelToFile(modelName):
         )
     return str(candidates[0])
 
-#=================================================
-# Run models
-#=================================================
 
 def checkMissingPredictors(paramDict):
     """Raise if any predictor has no value (val is None).
-
     Args:
         paramDict (dict): Model parameters, possibly with a 'structures' sub-dict of
             per-structure parameters.
@@ -1016,6 +1030,60 @@ def checkMissingPredictors(paramDict):
         raise ValueError("No value supplied for predictor(s): " + ", ".join(missing))
 
 
+def checkMissingHyperParams(model, hyperParams=None):
+    """
+    Raise if a hyperparameter is missing or invalid.
+    Hyperparameters are not read from the model file; they must be passed by the caller.
+
+    Args:
+          model (dict): Model dictionary, which may carry a 'hyperParameters' block.
+          hyperParams (dict): {name: value} supplied by the caller.
+    """
+    declared = model.get('hyperParameters', {})
+    missing = sorted(set(declared) - set(hyperParams or {}))
+    if missing:
+        raise ValueError("No value supplied for hyperparameter(s): " + ", ".join(missing))
+
+    # Reject values the model file does not list
+    for name, val in (hyperParams or {}).items():
+        allowed = declared.get(name, {}).get('desc')
+        if allowed is not None and val not in allowed.values():
+            allowedStr = ', '.join(f'{v}' for v in allowed.values())
+            raise ValueError(f"{name} must be one of {allowedStr}, got {val!r}")
+
+
+def flattenValues(valDict):
+    """
+    Flatten {name: {'value': x, 'type': t}} to {name: x}, leaving plain values alone.
+    Lets the dictionary returned by returnPredictors be passed straight back in.
+
+    Args:
+          valDict (dict): {name: value} or {name: {'value': x, ...}}.
+
+    Returns:
+          Dictionary of values, keyed by name.
+    """
+    return {name: val['value'] if isinstance(val, dict) and 'value' in val else val
+            for name, val in (valDict or {}).items()}
+
+
+def assignType(valDict, label):
+    """
+    Tag a set of values with their type for the returnPredictors output.
+
+    Args:
+          valDict (dict): {name: value}.
+          label (str): Type to assign, 'predictor' or 'hyperparameter'.
+
+    Returns:
+          {name: {'value': x, 'type': label}}
+    """
+    return {name: {'value': val, 'type': label} for name, val in (valDict or {}).items()}
+
+
+#=================================================
+# Run models
+#=================================================
 def getCorrectedDVbins(modelFile, doseNum, planC, fSizeIn=None, fNumIn=None, binWidth=0.05, mode=None):
     """
     Returns corrected dose bins and associated vol. histograms for structures involved.
@@ -1110,7 +1178,7 @@ def getCorrectedDVbins(modelFile, doseNum, planC, fSizeIn=None, fNumIn=None, bin
 
 
 def run(modelFile, doseNum, planC, fSizeIn=None, fNumIn=None, binWidth=0.05, mode=None,
-        returnPredictors=False):
+        hyperParams=None, returnPredictors=False):
     """Evaluate a dosimetric model, including fractionation correction where applicable.
 
     Args:
@@ -1123,9 +1191,15 @@ def run(modelFile, doseNum, planC, fSizeIn=None, fNumIn=None, binWidth=0.05, mod
           fNumIn (int): Fraction no. of input plan.
           binWidth (float): Bin width for DVH calculation. Default:0.05.
           mode: Set to 'test' for unit tests using single-voxel structures.
-          returnPredictors (bool): Set to True to also return the predictor values the
-                                   model was evaluated with, as
-                                   {name: value}. Not supported by lungTCP.
+          hyperParams (dict): {name: value} for every hyperparameter the model
+                                   declares (e.g. {'timeMonths': 24, 'outputType': 'survival'}).
+                                   Forwarded as given; the model file's 'hyperParameters'
+                                   block supplies no defaults. Values may also be given as
+                                   {'value': x}, as returnPredictors reports them.
+          returnPredictors (bool): Set to True to also return the values the model was
+                                   evaluated with, as
+                                   {name: {'value': x, 'type': 'predictor' | 'hyperparameter'}}.
+                                   Not supported by lungTCP.
 
     Returns:
         Model-based NTCP, or (NTCP, predictors) when returnPredictors is True.
@@ -1161,7 +1235,9 @@ def run(modelFile, doseNum, planC, fSizeIn=None, fNumIn=None, binWidth=0.05, mod
             model = json.load(f)
 
     # Check for missing inputs
+    hyperParamS = flattenValues(hyperParams)
     checkMissingPredictors(model['parameters'])
+    checkMissingHyperParams(model, hyperParamS)
 
     # Get corrected dose bins and associated volumes for structures involved
     doseBinList, volHistList, model = getCorrectedDVbins(model, doseNum, planC,
@@ -1173,14 +1249,14 @@ def run(modelFile, doseNum, planC, fSizeIn=None, fNumIn=None, binWidth=0.05, mod
     paramDict = model['parameters']
     if returnPredictors:
         ntcp, predictorsDict = eval(modelFn)(paramDict, doseBinList, volHistList,
-                                         returnPredictors=True)
+                                             hyperParams=hyperParamS, returnPredictors=True)
         return ntcp, predictorsDict
-    ntcp = eval(modelFn)(paramDict, doseBinList, volHistList)
+    ntcp = eval(modelFn)(paramDict, doseBinList, volHistList, hyperParams=hyperParamS)
 
     return ntcp
 
 
-def runFromPredictors(modelFile, predictors, returnPredictors=False):
+def runFromPredictors(modelFile, predictors, hyperParams=None, returnPredictors=False):
     """Evaluate a dosimetric model from precomputed predictor values.
 
     Args:
@@ -1189,8 +1265,12 @@ def runFromPredictors(modelFile, predictors, returnPredictors=False):
             Dose metrics are named "<structure> <metric>" (e.g. "Esophagus meanDose") and must already be
             fractionation-corrected if the model requires it.
             Patient predictors use their parameter name (e.g. "concurrentChemo").
-        returnPredictors (bool): Set to True to also return the predictor values the
-            model was evaluated with, as {name: value}. Not
+        hyperParams (dict): {name: value} for every hyperparameter the model declares
+            (e.g. {'timeMonths': 24, 'outputType': 'survival'}). Forwarded as given;
+            the model file's 'hyperParameters' block supplies no defaults.
+        returnPredictors (bool): Set to True to also return the values the model was
+            evaluated with, as
+            {name: {'value': x, 'type': 'predictor' | 'hyperparameter'}}. Not
             supported by lungTCP.
 
     Returns:
@@ -1231,10 +1311,14 @@ def runFromPredictors(modelFile, predictors, returnPredictors=False):
         raise ValueError(f"Missing predictor(s): {missing}.")
 
     # Calc. NTCP
+    hyperParamS = flattenValues(hyperParams)
+    checkMissingHyperParams(model, hyperParamS)
+    predictorVals = flattenValues(predictors)
     for name, entry in expected.items():
-        entry['val'] = float(predictors[name])
+        entry['val'] = float(predictorVals[name])
     if returnPredictors:
-        return eval(model['function'])(paramDict, None, None, returnPredictors=True)
-    ntcp = eval(model['function'])(paramDict, None, None)
+        return eval(model['function'])(paramDict, None, None, hyperParams=hyperParamS,
+                                       returnPredictors=True)
+    ntcp = eval(model['function'])(paramDict, None, None, hyperParams=hyperParamS)
 
     return ntcp
