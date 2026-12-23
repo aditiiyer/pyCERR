@@ -1044,6 +1044,10 @@ def checkMissingHyperParams(model, hyperParams=None):
     if missing:
         raise ValueError("No value supplied for hyperparameter(s): " + ", ".join(missing))
 
+    undeclared = sorted(set(hyperParams or {}) - set(declared))
+    if undeclared:
+        raise ValueError("Model declares no hyperparameter(s): " + ", ".join(undeclared))
+
     # Reject values the model file does not list
     for name, val in (hyperParams or {}).items():
         allowed = declared.get(name, {}).get('desc')
