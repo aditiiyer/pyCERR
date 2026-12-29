@@ -530,18 +530,16 @@ def lungBED(paramDict, doseBinsV, volHistV, hyperParams=None, returnPredictors=F
 
     if 'treatmentDays' in paramList:
         txDaysV = paramDict['treatmentDays']['val']
-        #Check for numeric input
-        if ~txDaysV.isnumeric():
+        if isinstance(txDaysV, str):
             try:
-                txDaysV = int(txDaysV)
+                txDaysV = list(map(int, txDaysV.split()))
             except ValueError:
-                # Otherwise assume function specified
-                type = paramDict['treatmentDays']['params']['scheduleType']
-                txDaysV = eval(txDaysV)(n, type)
+                scheduleType = paramDict['treatmentDays']['params']['scheduleType']
+                txDaysV = eval(txDaysV)(int(n), scheduleType)
         T = txDaysV[-1]
     else:
         #Default: Compute length of treatment assuming one fraction every weekday with weekend breaks.
-        T = np.floor(n / 5) * 7 + (n % 5)
+        T = getTreatmentSchedule(int(n), 'weekday')[-1]
 
     #Compute BED
     bed = n * d * (1 + d/abRatio)
@@ -929,10 +927,10 @@ def lungTCP(paramDict, doseBinsV, volHistV, hyperParams=None, returnPredictors=F
             sEqd2Pre = sEqd2
             eqd2Pre = eqd2
             sEqd2 = cellDist[0] + cellDist[2] + cellDist[4]
-            eqd2 = j * dEqd2
+            eqd2 = j * dEqd2 #accumulated 2 Gy-equivalent dose;
             # --- End EQD2 loop ---
 
-        # Interpolate between the last two steps to match the SBRT survival
+        # Interpolate the dose at which the 2 Gy/fx survivor count crosses the SBRT count.
         eqd2 = eqd2Pre + (eqd2 - eqd2Pre) / (sEqd2Pre - sEqd2) * (sEqd2Pre - sSbrt)
 
     # Compute TCP
