@@ -7,6 +7,143 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`lungTCP` never returned**: the EQD2 loop did not advance time or update
+  EQD2, so the call ran forever.
+- **`getTreatmentSchedule`** always returned three full weeks for `weekday`
+  schedules, whatever the number of fractions, so `lungBED` left out the
+  repopulation term for e.g. 30 x 2 Gy (72.0 instead of 64.1 Gy). The
+  `primershotopt` schedule returned only the first treatment day.
+
+## [2.6.2] - 2026-12-22
+
+### Removed
+
+- **urOMT moved to its own package**, [urOMT](https://github.com/cerr/urOMT),
+  with its history: `cerr.uromt`, `cerr.dataclasses.uromt`, the viewer's urOMT
+  dialog and overlay, the `gpu` extra, the user guide and the demo notebook.
+  Import it as `uromt` instead of `cerr.uromt`; there is no forwarding module. A
+  planC pickled with urOMT results needs `uromt` and the one-line alias in the
+  urOMT README to load. With `uromt` installed, the viewer still has
+  **Tools > urOMT** and `set_uromt_overlay`.
+
+### Added
+
+- **Add-on tools in the desktop viewer.** Installed packages can add a tool
+  through the entry-point group `cerr.viewer_tools`
+  (`cerr.viewer.pycerr_gui.plugins`). The viewer has `add_tool_action`,
+  `add_tool_window`, `set_result_overlay`, `clear_result_overlay` and the signal
+  `sceneCleared` for them.
+- `cerr.viewer.vector_overlay`: the arrow, colourwash and pathline drawing that
+  the deformation-field overlay uses, formerly in `cerr.uromt.viz`.
+
+### Changed
+
+- **`cerr.mri_metrics.dce_mri` no longer imports `matplotlib.pyplot` when it
+  is imported.** Only the plotting functions (`plotUptake`,
+  `getStartofUptakeFromMeanSignal`, `plotSampleFeatures`, `collectUserInput`)
+  load it, when called, so the features can be computed on a server without
+  choosing a matplotlib backend.
+- **`getScanOrder`, `buildConcDict` and `normalizeToBaseline` are a documented
+  public API.** urOMT builds on them; their parameters and return values stay
+  backward compatible (new parameters only as optional keywords at the end).
+  They are listed in `dce_mri.PUBLIC_API`, described in the DCE-MRI user guide,
+  and `tests/test_dce_mri_api.py` pins their signatures.
+- **NIfTI voxel order is documented.** `loadNiiScan`, `loadNrrdScan`,
+  `Scan.saveNii`, `Scan.getScanOrientation` and a new "NIfTI voxel order"
+  section of the planC user guide explain that the default `direction='LPS'`
+  reorders the voxels but not their physical positions, and that a NIfTI file
+  does not record the patient position or the DICOM voxel order. To load a NIfTI
+  scan in the same voxel order as one loaded from DICOM (e.g. a feet-first scan,
+  which LPS would return with its columns and slice order reversed), pass
+  `direction=planC.scan[i].getScanOrientation()`; `direction=''` keeps the
+  file's own order, e.g. for files pyCERR wrote. Tests check both.
+
+### Fixed
+
+- **The deformation-field overlay works without napari.** The desktop viewer
+  imports `cerr.viewer.vector_overlay` as `from cerr.viewer import
+  vector_overlay`; the package's lazy napari proxy answered that name by
+  importing napari, so without the optional napari extra the overlay failed.
+  `vector_overlay` is now listed as a submodule, and the test that guards the
+  proxy reads the submodules from disk so a new module cannot be missed again.
+- **The `viewer` extra no longer installs PyQt5 5.15.12.** On Linux that
+  release crashes with a segmentation fault as soon as a `QApplication` is
+  created, on any Qt platform (X11, offscreen, minimal), so the desktop viewer
+  could not start; Python 3.10 and newer picked it up (3.9 cannot install it).
+  The `viewer` extra and `requirements.txt` now exclude 5.15.12 only, so a fixed
+  later release is still used.
+- **Radiomics in-plane resampling works with SimpleITK 2.6.** `imgResample3D`
+  (used by `preProcessForRadiomics` for 2D/in-plane interpolation) passed a
+  stray tuple as `GetImageFromArray`'s `isVector` argument. SimpleITK 2.5
+  ignored it for 2D slices; 2.6 honours it and returns each slice as
+  `(rows, cols, 1)`, so radiomics with in-plane resampling failed with "could not
+  broadcast input array". Results are unchanged: identical to before on
+  SimpleITK 2.5.8 and 2.6.0.
+- **`Scan.getScanOrientation` works on single-slice scans.** It compared the
+  positions of the first two slices to find the slice direction and failed with
+  an `IndexError` when there was only one; a single slice has no slice order, so
+  it now returns SimpleITK's orientation code.
+
+## [2.6.1] - 2026-12-16
+
+### Added
+
+- **CT acquisition settings in `scanInfo`.** Each slice's `scanInfo` now keeps
+  the settings radiomics reporting (IBSI, CLEAR) asks for: `convolutionKernel`,
+  `kVp`, `xRayTubeCurrent`, `exposureTime`, `exposure`, `CTDIvol`,
+  `spiralPitchFactor`, `singleCollimationWidth`, `totalCollimationWidth`,
+  `reconstructionDiameter`, `dataCollectionDiameter`, `filterType` and
+  `focalSpots`, plus `bodyPartExamined`, `protocolName`, `softwareVersions`,
+  `contrastBolusRoute` and `dicomImageType` (DICOM Image Type; `imageType` still
+  holds the modality). Values are per slice, since tube current and CTDIvol vary
+  with dose modulation. Enhanced CT reads them from its functional groups.
+  Several values, such as a Siemens kernel `I40f\2`, are joined with a
+  backslash; absent tags leave `''` or NaN. The fields are saved to and loaded
+  from H5 files, and `getDcmScanInfo` includes them under their DICOM names
+  (unset numbers are left out rather than written as NaN).
+- **MR acquisition settings in `scanInfo`.** The MR protocol details that
+  radiomics reporting (CLEAR item 16) asks for are now kept per slice:
+  `echoTime`, `inversionTime`, `echoTrainLength`, `numberOfAverages`,
+  `pixelBandwidth`, `imagingFrequency`, `parallelReductionFactorInPlane`,
+  `scanningSequence`, `sequenceVariant`, `sequenceName`, `mrAcquisitionType`
+  (2D/3D), `scanOptions` (e.g. FS for fat saturation), `acquisitionMatrix`,
+  `receiveCoilName` and `spacingBetweenSlices` (the slice gap is this minus the
+  slice thickness). `repetitionTime` and `flipAngle` are now declared fields
+  (NaN when absent). Contrast injection details (`contrastBolusVolume`,
+  `contrastBolusStartTime`, `contrastFlowRate`) apply to CT and MR. Enhanced MR
+  reads them from its MR functional groups, including the diffusion b-value.
+  `getDcmScanInfo` also includes `MagneticFieldStrength`.
+
+### Fixed
+
+- **`patientPosition` is read from DICOM.** The field existed but was never
+  filled, so exported CT and MR series had an empty Patient Position (0018,5100).
+  It is now read on import, written on export and included by `getDcmScanInfo`.
+- The `ScanInfo` docstring named `ContrastBolusAgent`; the field is
+  `contrastBolusAgent`.
+- **The desktop viewer no longer prints OpenGL errors on Qt's offscreen
+  platform.** Offscreen Qt (`QT_QPA_PLATFORM=offscreen`, used for headless
+  screenshots with `capture`) has no OpenGL, so creating the pyvista 3D widget
+  printed "QOpenGLWidget is not supported on this platform" (or "Failed to
+  create context"). 3D views now use the matplotlib fallback on the offscreen
+  and minimal platforms, the 3D volume tool says it needs a display, and Qt's
+  harmless "This plugin does not support propagateSizeHints()" message is
+  filtered there. On normal desktops nothing changes.
+- **RTSTRUCTs with a point at the edge of the image load.** A one-point
+  contour (such as a planning system's localisation point) lying within the
+  outer half pixel of the last row or column rounded to an index one past the
+  end of the mask, and `generateRastersegs` stopped the whole structure set
+  from loading with an `IndexError`. The rounded index is now clamped to the
+  image, so the point marks the nearest edge voxel.
+- **MR import no longer fails on an empty Repetition Time or Flip Angle.**
+  Both tags may be present but empty; pyCERR converted them with `float()` and
+  stopped with a `TypeError`. Empty values now leave NaN, and `resolveTRFA`
+  treats NaN like a missing value.
+
+## [2.6.0] - 2026-12-09
+
 ### Added
 
 - **Safeguards against committing patient data.** `tools/check_phi.py` scans

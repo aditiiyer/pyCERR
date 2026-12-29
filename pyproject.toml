@@ -49,10 +49,8 @@ dependencies = [
     'ipywidgets',
     'surface-distance-based-measures',
     'itk-strain',
-    # JIT-compiled, multi-threaded kernels for the urOMT solver
-    # (cerr.uromt.kernels): the trilinear gather/scatter/derivative operators
-    # that dominate its Gauss-Newton CG matvec. ~90x on the derivative operator
-    # versus the vectorized numpy form.
+    # JIT-compiled kernels for the patch-wise texture features
+    # (cerr.radiomics.patch_cooccur_kernels).
     'numba',
     # Model registries (models.yaml) read by cerr.ai_models.
     'pyyaml',
@@ -67,7 +65,9 @@ dependencies = [
 # GUIs import Qt through qtpy, so they run on Qt5 or Qt6 with any of PyQt5,
 # PyQt6, PySide2 or PySide6 (qtpy uses the first one it finds; set QT_API to
 # pick). The extra installs PyQt5, except on aarch64 Linux, where PyQt5
-# publishes no wheel and PyQt6 is installed instead. pyvista/pyvistaqt drive
+# publishes no wheel and PyQt6 is installed instead. PyQt5 5.15.12 is excluded:
+# its Linux wheels crash (segmentation fault) when a QApplication is created.
+# pyvista/pyvistaqt drive
 # the GPU-accelerated 3D view (vtk comes in transitively via pyvista).
 #
 # Kept out of the base install so that everything that does not draw a Qt
@@ -77,7 +77,7 @@ dependencies = [
 #   pip install "pycerr[viewer]"
 viewer = [
     "qtpy >= 2.0",
-    "PyQt5; sys_platform != 'linux' or platform_machine != 'aarch64'",
+    "PyQt5 != 5.15.12; sys_platform != 'linux' or platform_machine != 'aarch64'",
     "PyQt6; sys_platform == 'linux' and platform_machine == 'aarch64'",
     "pyvista",
     "pyvistaqt",
@@ -88,29 +88,6 @@ napari = [
 ]
 ants = [
     "antspyx",
-]
-# Optional GPU acceleration for the urOMT solver (cerr.uromt.gpu), enabled with
-# the `gpu` setting. Without it urOMT runs on the CPU (numba, multi-threaded)
-# and a `gpu=1` request warns and falls back.
-#
-# This extra targets a CUDA 13.x driver. For CUDA 12.x install `cupy-cuda12x`
-# plus the `nvidia-*-cu12` library wheels instead; for CUDA 11.x,
-# `cupy-cuda11x`. Check what your driver supports with:
-#   python -c "import ctypes;v=ctypes.c_int();ctypes.WinDLL('nvcuda.dll').cuDriverGetVersion(ctypes.byref(v));print(v.value)"
-#
-# The nvidia-* wheels are NOT optional on a machine that also has an older CUDA
-# toolkit installed: cupy resolves its libraries through cuda-pathfinder, which
-# prefers site-packages over CUDA_PATH/PATH, so shipping them here is what stops
-# a stale toolkit's NVRTC being loaded (see cerr/uromt/gpu.py).
-gpu = [
-    "cupy-cuda13x",
-    "nvidia-cuda-nvrtc",
-    "nvidia-cuda-runtime",
-    "nvidia-cufft",
-    "nvidia-cublas",
-    "nvidia-cusparse",
-    "nvidia-cusolver",
-    "nvidia-curand",
 ]
 
 [tool.setuptools]

@@ -78,6 +78,62 @@ try:
 except Exception:  # noqa: BLE001  (VTK can fail on import, not just missing)
     HAS_PYVISTA = False
 
+# Qt platform plugins that cannot create OpenGL contexts. On these (e.g. headless
+# runs with QT_QPA_PLATFORM=offscreen) the pyvista/VTK widget fails with
+# "QOpenGLWidget is not supported on this platform", so 3D views use the
+# matplotlib fallback instead.
+_NO_OPENGL_PLATFORMS = {"offscreen", "minimal", "vnc"}
+
+
+def _qt_platform_name():
+    """Return the name of Qt's platform plugin (e.g. 'windows', 'xcb', 'offscreen')."""
+    app = QtGui.QGuiApplication.instance()
+    if app is not None:
+        name = app.platformName()
+    else:
+        name = os.environ.get("QT_QPA_PLATFORM", "")
+    return name.split(":")[0].strip().lower()
+
+
+def gpu_3d_available():
+    """Return True when the GPU (pyvista/VTK) 3D view can be used.
+
+    It needs pyvista and pyvistaqt, and a Qt platform that can create OpenGL contexts.
+    The offscreen and minimal platforms cannot, so 3D views fall back to matplotlib there.
+
+    Returns:
+        bool: True if the pyvista/VTK widget can be created.
+    """
+    return HAS_PYVISTA and _qt_platform_name() not in _NO_OPENGL_PLATFORMS
+
+
+# Messages Qt's offscreen and minimal platforms print for every window shown;
+# they mean nothing for pyCERR and are dropped.
+_IGNORED_QT_MESSAGES = ("This plugin does not support propagateSizeHints()",)
+_previousQtMessageHandler = None
+_qtMessageFilterInstalled = False
+
+
+def _qtMessageFilter(mode, context, message):
+    if any(text in message for text in _IGNORED_QT_MESSAGES):
+        return
+    if _previousQtMessageHandler is not None:
+        _previousQtMessageHandler(mode, context, message)
+    else:
+        sys.stderr.write(message + "\n")
+
+
+def install_headless_qt_message_filter():
+    """On Qt platforms without a display (offscreen, minimal), drop Qt's harmless
+    "This plugin does not support propagateSizeHints()" messages. Other messages
+    pass through unchanged. Does nothing on normal desktop platforms.
+    """
+    global _previousQtMessageHandler, _qtMessageFilterInstalled
+    if _qtMessageFilterInstalled or _qt_platform_name() not in _NO_OPENGL_PLATFORMS:
+        return
+    _previousQtMessageHandler = QtCore.qInstallMessageHandler(_qtMessageFilter)
+    _qtMessageFilterInstalled = True
+
 import cerr.plan_container as pc  # noqa: E402
 import cerr.contour.rasterseg as rs  # noqa: E402
 import cerr.dataclasses.scan as scn  # noqa: E402
@@ -179,40 +235,30 @@ CROSS_TARGET = {
 }
 N3D = 72   # max samples per dimension for the textured planes in the 3D view
 # scan-array axes (0=row/y, 1=col/x, 2=slice/z) mapping to a view's
-# (horizontal, vertical, through-plane) directions - for urOMT overlays
-UROMT_AXES = {VIEW_AXIAL: (1, 0, 2), VIEW_SAGITTAL: (0, 2, 1),
+# (horizontal, vertical, through-plane) directions - for vector overlays
+OVERLAY_AXES = {VIEW_AXIAL: (1, 0, 2), VIEW_SAGITTAL: (0, 2, 1),
               VIEW_CORONAL: (1, 2, 0)}
 
-# 3-D urOMT pathline direction arrow: ONE narrow cone at the end of each path
+# 3-D pathline direction arrow: ONE narrow cone at the end of each path
 # (no seed marker - two markers per path obscured the paths themselves). Sized
 # as a fraction of the MEDIAN PATH LENGTH, since a glyph scaled off the scan FOV
 # blankets the geometry it is meant to annotate. The small radius/height ratio
 # is what makes it read as a narrow arrowhead rather than a blob.
 _PATH_CONE_FRAC = 0.5
 
-# The `spfs` that runGLAD (and therefore Part 4) uses by default. The viewer
-# only re-integrates pathlines when the user asks for something other than this,
-# so the stored Lagrangian result is reused in the common case.
-_LAG_RUN_SPFS = 1
-
-# Target number of drawn segments per pathline. runGLAD records one vertex
-# per integration sub-step (33 for a 13-interval run) for curves only a
-# couple of voxels long, and matplotlib builds one Path per segment - so
-# the recorded sampling is far finer than the display needs.
-_PATH_MAX_SEGS = 10
 _PATH_CONE_RADIUS = 0.16
 
-# Every actor name the urOMT 3-D overlay adds to a pyvista scene. Listed once
+# Every actor name the 3-D result overlay adds to a pyvista scene. Listed once
 # so an overlay-only update can remove exactly these and leave the scan
 # volume, structures and dose alone.
-UROMT_3D_ACTORS = ("uromt_scalar", "uromt_vec", "uromt_paths",
-                   "uromt_path_end")
+RESULT_3D_ACTORS = ("result_scalar", "result_vec", "result_paths",
+                   "result_path_end")
 
-# The deformation-vector-field overlay shares the urOMT 3-D builder, so its
+# The deformation-vector-field overlay shares the result overlay's 3-D builder, so its
 # actors carry the same suffixes under a "dvf" prefix - distinct names let the
 # two overlays coexist in one scene (pyvista actor names are unique, so a shared
 # name would make whichever is added last replace the other).
-DVF_3D_ACTORS = tuple(nm.replace("uromt_", "dvf_") for nm in UROMT_3D_ACTORS)
+DVF_3D_ACTORS = tuple(nm.replace("result_", "dvf_") for nm in RESULT_3D_ACTORS)
 
 # Above this many drawn pathlines the 3-D direction cones are dropped. One
 # solid cone per path is readable at a few hundred paths and is pure clutter at

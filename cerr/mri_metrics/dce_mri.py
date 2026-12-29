@@ -4,11 +4,18 @@ Orders the DCE volumes in ``planC.scan`` by acquisition time, converts signal in
 contrast-agent concentration, finds the start of uptake (interactively or automatically),
 and computes non-parametric uptake features per voxel or for the ROI mean, optionally as
 feature maps.
+
+Other packages build on part of this module. urOMT (https://github.com/cerr/urOMT)
+calls :func:`getScanOrder`, :func:`buildConcDict` and :func:`normalizeToBaseline`;
+their parameters and return values are a public API and must stay backward
+compatible (add new parameters only as optional keywords at the end).
+
+matplotlib is imported only by the functions that plot, so importing this module
+does not load ``matplotlib.pyplot`` or start a GUI backend.
 """
 import os, random
 import numpy as np
 import pandas as pd
-from matplotlib import pyplot as plt
 
 from scipy.signal import savgol_filter, medfilt
 from scipy.interpolate import PchipInterpolator, CubicSpline
@@ -22,6 +29,20 @@ from cerr.utils.statistics import round, prctile
 from cerr.dataclasses.scan import dcm_hhmmss
 
 EPS = np.finfo(float).eps
+
+# Functions that other packages (urOMT) rely on. Keep their signatures backward
+# compatible; tests/test_dce_mri_api.py checks them.
+PUBLIC_API = ("getScanOrder", "buildConcDict", "normalizeToBaseline")
+
+
+def _pyplot():
+    """Import and return ``matplotlib.pyplot`` on first use.
+
+    Deferred so that importing this module (e.g. for the features alone, or from
+    urOMT) neither loads pyplot nor selects a GUI backend.
+    """
+    from matplotlib import pyplot as plt
+    return plt
 rng = np.random.default_rng()
 
 
@@ -155,7 +176,7 @@ def getAcqTime(planC, timeKey, scanIdxV=None, returnBasis=False):
 
 def getScanOrder(planC, scanNumV=None, returnBasis=False):
     """Return the given scan indices (or all scans) ordered by acquisition
-    time. The basis for both the urOMT timepoint sequence and the GUI timepoint->scan-index mapping.
+    time. The basis for both the timepoint sequence of the urOMT package and the GUI timepoint->scan-index mapping.
 
     Args:
         planC (plan_container.planC): pyCERR's plan container object.
@@ -167,6 +188,10 @@ def getScanOrder(planC, scanNumV=None, returnBasis=False):
     Returns:
         list[int]: ``scanNumV`` (or all scan indices) sorted chronologically.
         basis (str): only if ``returnBasis`` is True.
+
+    Note:
+        Public API, used by urOMT; keep the signature and return values
+        backward compatible.
     """
     nums = list(range(len(planC.scan))) if scanNumV is None else list(scanNumV)
 
@@ -341,11 +366,19 @@ def resolveTRFA(planC, scanNum, TR=None, FA=None):
         (float, float): ``(TR, FA)`` resolved to seconds and degrees.
     """
     scanInfo = planC.scan[scanNum].scanInfo[0]
+
+    def known(value):
+        # scanInfo holds NaN (or, in older plan containers, nothing) when the tag was absent.
+        if value is None or value == '':
+            return None
+        value = float(value)
+        return None if np.isnan(value) else value
+
     if TR is None:
-        TRms = getattr(scanInfo, 'repetitionTime', None)
-        TR = (float(TRms) / 1000.0) if TRms is not None else None
+        TRms = known(getattr(scanInfo, 'repetitionTime', None))
+        TR = (TRms / 1000.0) if TRms is not None else None
     if FA is None:
-        FA = getattr(scanInfo, 'flipAngle', None)
+        FA = known(getattr(scanInfo, 'flipAngle', None))
     if TR is None or FA is None:
         raise ValueError(
             "resolveTRFA: Conversion to concentration requires repetition time and "
@@ -372,6 +405,10 @@ def buildConcDict(planC, scanNum, T10, r1, TR=None, FA=None, clip=None):
     Returns:
         dict: ``concDict`` with keys ``'T10'``, ``'r1'``, ``'TR'``, ``'FA'``,
         and ``'clip_between'`` if ``clip`` was given.
+
+    Note:
+        Public API, used by urOMT; keep the signature and return values
+        backward compatible.
     """
     TR, FA = resolveTRFA(planC, scanNum, TR=TR, FA=FA)
     concDict = {"T10": float(T10), "r1": float(r1), "TR": TR, "FA": FA}
@@ -399,6 +436,7 @@ def plotUptake(timePtsV, sigV, blockFlag, savePath=None):
     Returns:
         int: Always returns 0.
     """
+    plt = _pyplot()
 
     # Interactive selection of baseline pts
     plt.plot(timePtsV, sigV, marker='o')
@@ -429,6 +467,7 @@ def getStartofUptakeFromMeanSignal(meanSigV, plotDict=None):
     Returns:
         basePts (int) : Time point representing start of uptake
     """
+    plt = _pyplot()
     timePtsV = np.arange(0, len(meanSigV))
 
     # Interactive selection of baseline pts
@@ -536,6 +575,10 @@ def normalizeToBaseline(scanArr4M, mask3M, timePtsV, basePts=None, imgSmoothDict
         uptakeTimeV (np.array, 1D): Acquisition times for uptake (min) (1 x nUptakeTime)
         baseline3M (np.ndarray)   : Mean baseline signal intensity (post smoothing if specified) (nRows x nCols x nROISlc)
         basePts (int)             : No. of time points to the start of uptake.
+
+    Note:
+        Public API, used by urOMT; keep the signature and return values
+        backward compatible.
     """
 
     smoothFlag = False
@@ -1167,6 +1210,7 @@ def plotSampleFeatures(origSigM, procSlcSigM, origTimeV, procTimeV, featureDict,
     Returns:
         int: Returns 0 upon successful iteration.
     """
+    plt = _pyplot()
     #voxIdxV = rng.integers(low=0, high=procSlcSigM.shape[0], size=numPlots)
     allIdxV = set(range(0, procSlcSigM.shape[0]))
     if skipIdxV is None:
@@ -1370,6 +1414,7 @@ def collectUserInput(saveDir):
     Returns:
         int: Always returns 0.
     """
+    plt = _pyplot()
     import pandas as pd
 
     userInputs = []

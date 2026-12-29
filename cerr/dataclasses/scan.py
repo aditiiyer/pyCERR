@@ -149,6 +149,13 @@ class Scan:
     def saveNii(self, niiFileName):
         """ Routine to save pyCERR Scan object to NifTi file
 
+        The file keeps the scan's voxel order and orientation, e.g. that of the DICOM
+        series it was loaded from. To get the same array back, load it with
+        ``loadNiiScan(niiFileName, direction='')`` or
+        ``loadNiiScan(niiFileName, direction=scan.getScanOrientation())``; the
+        default ``direction='LPS'`` reorders the voxels (physical positions stay
+        the same).
+
         Args:
             niiFileName (str): File name including the full path to save the pyCERR scan object to NifTi file.
 
@@ -302,10 +309,18 @@ class Scan:
 
 
     def getScanOrientation(self):
-        """ Routine to get orientation of sacn w.r.t. patient.
+        """ Routine to get orientation of scan w.r.t. patient.
+
+        Pass the result as ``direction`` to :func:`cerr.plan_container.loadNiiScan` to
+        load a NIfTI file in the same voxel order as this scan, e.g. a scan loaded from
+        DICOM: ``loadNiiScan(niiFile, direction=planC.scan[0].getScanOrientation())``.
+        The slice letter comes from the order of the first two slices; a single-slice
+        scan has no slice order and gets SimpleITK's letter.
 
         Returns:
-            str: 3-character String representing the orientation of Scans's row, column and slice.
+            str: 3-character String representing the orientation of Scans's row, column and slice
+            (the slice letter follows pyCERR's slice order), e.g. 'LPI' for a head-first supine axial
+            scan or 'RPS' for a feet-first one.
 
         """
 
@@ -325,6 +340,9 @@ class Scan:
         # itk_direction = dir_cosine_mat.reshape(9, order="C")
         itk_direction = getITKDirection(self)
         itk_orient_str = sitk.DICOMOrientImageFilter_GetOrientationFromDirectionCosines(itk_direction)
+        if len(self.scanInfo) < 2:
+            # One slice: there is no slice order to follow, so either slice letter is right.
+            return itk_orient_str
         zDiff = np.matmul(slice_normal, self.scanInfo[1].imagePositionPatient) - np.matmul(slice_normal, self.scanInfo[0].imagePositionPatient)
         ippDiffV = self.scanInfo[1].imagePositionPatient - self.scanInfo[0].imagePositionPatient
         if np.all(np.sign(zDiff) < 0):
@@ -822,7 +840,7 @@ class Scan:
                                'numberRepresentation', 'numberOfDimensions', 'voxelThickness',
                                'headInOut', 'positionInScan', 'patientAttitude', 'frameAcquisitionDuration',
                                'frameReferenceDateTime', 'scanNumber', 'scanID', 'patientBirthDate',
-                               'scaleSlope', 'scaleIntercept', 'siteOfInterest','scanDate', 'patientPosition',
+                               'scaleSlope', 'scaleIntercept', 'siteOfInterest','scanDate',
                                'philipsImageUnits', 'philipsRescaleSlope', 'philipsRescaleIntercept']
         for scanInfoDict in scanInfoList:
             for cerrKey in cerrSpecificKeyList:
@@ -838,6 +856,11 @@ class Scan:
         for scanInfoDict in scanInfoList:
             dcmNameScanInfoDict = dict('')
             for key in scanInfoDict.keys():
+                # Leave out acquisition numbers that the DICOM did not carry (NaN), so that
+                # the dictionaries stay valid JSON for databases.
+                if key in _ACQUISITION_FIELDS and isinstance(scanInfoDict[key], float) \
+                        and np.isnan(scanInfoDict[key]):
+                    continue
                 if key in dcmCerrNameMap:
                     dcmNameScanInfoDict[dcmCerrNameMap[key]] = scanInfoDict[key]
                     if isinstance(dcmNameScanInfoDict[dcmCerrNameMap[key]], np.ndarray):
@@ -1385,7 +1408,182 @@ def populateScanInfoFields(s_info, ds):
             methodStr = deIdMethod.CodeValue + ': ' + deIdMethod.CodeMeaning
             s_info.deidentificationMethodDescription = np.append(s_info.deidentificationMethodDescription, methodStr)
     if ("0018","0010") in ds: s_info.contrastBolusAgent = ds["0018","0010"].value
+    if ("0018","5100") in ds: s_info.patientPosition = _dcmText(ds["0018","5100"].value)
+    s_info = populateAcquisitionFields(s_info, ds)
 
+    return s_info
+
+# Acquisition and reconstruction tags kept in scanInfo: (scanInfo field, DICOM keyword, kind).
+# Classic (single-frame) images carry them at the top level of the dataset.
+_ACQUISITION_TAGS = [
+    ('contrastBolusRoute', 'ContrastBolusRoute', 'text'),
+    ('bodyPartExamined', 'BodyPartExamined', 'text'),
+    ('protocolName', 'ProtocolName', 'text'),
+    ('softwareVersions', 'SoftwareVersions', 'text'),
+    ('dicomImageType', 'ImageType', 'text'),
+    ('convolutionKernel', 'ConvolutionKernel', 'text'),
+    ('filterType', 'FilterType', 'text'),
+    ('kVp', 'KVP', 'number'),
+    ('xRayTubeCurrent', 'XRayTubeCurrent', 'number'),
+    ('exposureTime', 'ExposureTime', 'number'),
+    ('exposure', 'Exposure', 'number'),
+    ('CTDIvol', 'CTDIvol', 'number'),
+    ('spiralPitchFactor', 'SpiralPitchFactor', 'number'),
+    ('singleCollimationWidth', 'SingleCollimationWidth', 'number'),
+    ('totalCollimationWidth', 'TotalCollimationWidth', 'number'),
+    ('reconstructionDiameter', 'ReconstructionDiameter', 'number'),
+    ('dataCollectionDiameter', 'DataCollectionDiameter', 'number'),
+    ('focalSpots', 'FocalSpots', 'text'),
+    ('spacingBetweenSlices', 'SpacingBetweenSlices', 'number'),
+    ('contrastBolusVolume', 'ContrastBolusVolume', 'number'),
+    ('contrastBolusStartTime', 'ContrastBolusStartTime', 'text'),
+    ('contrastFlowRate', 'ContrastFlowRate', 'number'),
+    # MR
+    ('repetitionTime', 'RepetitionTime', 'number'),
+    ('flipAngle', 'FlipAngle', 'number'),
+    ('echoTime', 'EchoTime', 'number'),
+    ('inversionTime', 'InversionTime', 'number'),
+    ('echoTrainLength', 'EchoTrainLength', 'number'),
+    ('numberOfAverages', 'NumberOfAverages', 'number'),
+    ('pixelBandwidth', 'PixelBandwidth', 'number'),
+    ('imagingFrequency', 'ImagingFrequency', 'number'),
+    ('scanningSequence', 'ScanningSequence', 'text'),
+    ('sequenceVariant', 'SequenceVariant', 'text'),
+    ('sequenceName', 'SequenceName', 'text'),
+    ('mrAcquisitionType', 'MRAcquisitionType', 'text'),
+    ('scanOptions', 'ScanOptions', 'text'),
+    ('acquisitionMatrix', 'AcquisitionMatrix', 'text'),
+    ('receiveCoilName', 'ReceiveCoilName', 'text'),
+]
+
+# Enhanced MR names a few of these differently at the top level of the file.
+_ENHANCED_MR_TOP_TAGS = [
+    ('sequenceName', 'PulseSequenceName', 'text'),
+]
+
+_ACQUISITION_FIELDS = {f for f, _, _ in _ACQUISITION_TAGS} | {'magneticFieldStrength'}
+
+# Enhanced CT keeps the same information in functional-group macros, per frame or shared:
+# (macro sequence keyword, [(scanInfo field, DICOM keyword, kind), ...]).
+_ENHANCED_CT_TAGS = [
+    ('CTAcquisitionDetailsSequence', [
+        ('dataCollectionDiameter', 'DataCollectionDiameter', 'number'),
+        ('singleCollimationWidth', 'SingleCollimationWidth', 'number'),
+        ('totalCollimationWidth', 'TotalCollimationWidth', 'number'),
+        ('spiralPitchFactor', 'SpiralPitchFactor', 'number')]),
+    ('CTReconstructionSequence', [
+        ('convolutionKernel', 'ConvolutionKernel', 'text'),
+        ('reconstructionDiameter', 'ReconstructionDiameter', 'number')]),
+    ('CTXRayDetailsSequence', [
+        ('kVp', 'KVP', 'number'),
+        ('filterType', 'FilterType', 'text'),
+        ('focalSpots', 'FocalSpots', 'text')]),
+    ('CTExposureSequence', [
+        ('xRayTubeCurrent', 'XRayTubeCurrentInmA', 'number'),
+        ('exposureTime', 'ExposureTimeInms', 'number'),
+        ('exposure', 'ExposureInmAs', 'number'),
+        ('CTDIvol', 'CTDIvol', 'number')]),
+]
+
+# Enhanced MR keeps its acquisition settings in MR functional-group macros, per frame or shared.
+_ENHANCED_MR_TAGS = [
+    ('MRTimingAndRelatedParametersSequence', [
+        ('repetitionTime', 'RepetitionTime', 'number'),
+        ('flipAngle', 'FlipAngle', 'number'),
+        ('echoTrainLength', 'EchoTrainLength', 'number')]),
+    ('MREchoSequence', [
+        ('echoTime', 'EffectiveEchoTime', 'number')]),
+    ('MRModifierSequence', [
+        ('inversionTime', 'InversionTimes', 'number'),
+        ('parallelReductionFactorInPlane', 'ParallelReductionFactorInPlane', 'number')]),
+    ('MRImagingModifierSequence', [
+        ('pixelBandwidth', 'PixelBandwidth', 'number'),
+        ('imagingFrequency', 'TransmitterFrequency', 'number')]),
+    ('MRReceiveCoilSequence', [
+        ('receiveCoilName', 'ReceiveCoilName', 'text')]),
+    ('MRAveragesSequence', [
+        ('numberOfAverages', 'NumberOfAverages', 'number')]),
+    ('MRDiffusionSequence', [
+        ('bValue', 'DiffusionBValue', 'number')]),
+]
+
+
+def _dcmText(value):
+    """Return a DICOM value as text, joining several values with a backslash."""
+    if value is None:
+        return ''
+    if isinstance(value, (list, tuple)) or type(value).__name__ == 'MultiValue':
+        return '\\'.join(str(v) for v in value)
+    return str(value)
+
+
+def _dcmNumber(value):
+    """Return a DICOM numeric value as float, or NaN when it is empty or not a number."""
+    if value is None or value == '':
+        return np.nan
+    if isinstance(value, (list, tuple)) or type(value).__name__ == 'MultiValue':
+        value = value[0] if len(value) else None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def _setFromDataset(s_info, ds, tagList):
+    """Copy the tags in tagList that are present and non-empty in ds into s_info."""
+    for field_name, keyword, kind in tagList:
+        if keyword not in ds:
+            continue
+        value = ds[keyword].value
+        if value is None or value == '':
+            continue
+        setattr(s_info, field_name, _dcmText(value) if kind == 'text' else _dcmNumber(value))
+    return s_info
+
+
+def populateAcquisitionFields(s_info, ds):
+    """Fill scanInfo's acquisition and reconstruction fields from top-level DICOM tags.
+
+    Covers the CT settings that radiomics reporting asks for (kernel, kVp, tube current,
+    exposure, CTDIvol, pitch, collimation), the MR ones (TR, TE, TI, flip angle, sequence type,
+    2D/3D, echo train length, averages, bandwidth, matrix, coil), contrast injection, and
+    general ones such as body part, protocol name and DICOM Image Type. Several values (e.g. a Siemens kernel stored as I40f\\2) are joined
+    with a backslash. Absent tags leave the defaults ('' or NaN).
+
+    Args:
+        s_info (cerr.dataclasses.scan_info.ScanInfo): scanInfo object of a slice.
+        ds (pydicom.dataset.Dataset): pydicom dataset object.
+
+    Returns:
+        cerr.dataclasses.scan_info.ScanInfo: scanInfo object with acquisition fields populated.
+    """
+    s_info = _setFromDataset(s_info, ds, _ACQUISITION_TAGS)
+    if not s_info.sequenceName:
+        s_info = _setFromDataset(s_info, ds, _ENHANCED_MR_TOP_TAGS)
+    return s_info
+
+
+def populateEnhancedCTAcquisitionFields(s_info, perFrameSeq, sharedSeq):
+    """Fill scanInfo's acquisition fields from an enhanced CT or MR frame's functional groups.
+
+    Enhanced CT stores kernel, kVp, tube current, exposure, CTDIvol and pitch in the CT
+    Acquisition Details, CT Reconstruction, CT X-Ray Details and CT Exposure macros. Enhanced
+    MR stores TR, flip angle, echo time, inversion time, echo train length, averages, bandwidth,
+    frequency, receive coil, parallel imaging factor and b-value in its MR macros. Either may
+    be per frame or shared by all frames. Values found there override top-level ones.
+
+    Args:
+        s_info (cerr.dataclasses.scan_info.ScanInfo): scanInfo object of the frame.
+        perFrameSeq (pydicom.dataset.Dataset | None): the frame's PerFrameFunctionalGroupsSequence item.
+        sharedSeq (pydicom.dataset.Dataset | None): SharedFunctionalGroupsSequence item.
+
+    Returns:
+        cerr.dataclasses.scan_info.ScanInfo: scanInfo object with acquisition fields populated.
+    """
+    for macro, tagList in _ENHANCED_CT_TAGS + _ENHANCED_MR_TAGS:
+        item = getFunctionalGroupItem(perFrameSeq, sharedSeq, macro)
+        if item is not None:
+            s_info = _setFromDataset(s_info, item, tagList)
     return s_info
 
 def populateRealWorldFields(s_info, perFrameSeq):
@@ -1519,16 +1717,12 @@ def parseScanInfoFields(ds, multiFrameFlg=False) -> (scn_info.ScanInfo, Dataset.
         bVal3 = ("0019", "100C") # Siemens
         temporalPos = ("0020", "0100")
         triggerTime = ("0018", "1060")
-        TR = ("0018", "0080")
-        FA = ("0018", "1314")
         MFS = ("0018", "0087")  # MagneticFieldStrength
         if bVal1 in ds: scan_info.bValue = ds["0043", "1039"].value
         if bVal2 in ds: scan_info.bValue = ds["0018", "9087"].value
         if bVal3 in ds: scan_info.bValue = ds["0019", "100C"].value
         if temporalPos in ds: scan_info.temporalPositionIdentifier = ds["0020", "0100"].value
         if triggerTime in ds: scan_info.triggerTime = ds["0018", "1060"].value
-        if TR in ds: scan_info.repetitionTime = float(ds["0018", "0080"].value)
-        if FA in ds: scan_info.flipAngle = float(ds["0018", "1314"].value)
         if MFS in ds: scan_info.magneticFieldStrength = float(ds["0018", "0087"].value) 
         scan_info = populateRadiopharmaFields(scan_info, ds)
 
@@ -1594,6 +1788,9 @@ def parseScanInfoFields(ds, multiFrameFlg=False) -> (scn_info.ScanInfo, Dataset.
                     if ("0018","9220") in frameContentSeq and \
                             frameContentSeq["0018","9220"].value is not None:
                         s_info.frameAcquisitionDuration = float(frameContentSeq["0018","9220"].value)
+
+                # CT acquisition settings (kernel, kVp, exposure, CTDIvol, pitch) of enhanced CT.
+                s_info = populateEnhancedCTAcquisitionFields(s_info, perFrameSeq, sharedSeq)
             else: # NM scans
                 s_info = populateRealWorldFields(s_info, ds)
                 if 'DetectorInformationSequence' in ds:
@@ -1638,11 +1835,7 @@ def parseScanInfoFields(ds, multiFrameFlg=False) -> (scn_info.ScanInfo, Dataset.
 
 
             # MR-specific tags
-            TR = ("0018", "0080")
-            FA = ("0018", "1314")
             MFS = ("0018", "0087")
-            if TR in ds: s_info.repetitionTime = float(ds["0018", "0080"].value)
-            if FA in ds: s_info.flipAngle = float(ds["0018", "1314"].value)
             if MFS in ds: s_info.magneticFieldStrength = float(ds["0018", "0087"].value)
             s_info = populateRadiopharmaFields(s_info, ds)
 
