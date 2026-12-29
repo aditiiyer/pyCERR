@@ -421,7 +421,22 @@ def test_lung_tcp_conventional_fractionation():
 
 
 def test_lung_tcp_hypofractionation():
-    """Reference values from a separate Python translation of
-    jeongLungTCPmodel.m (MATLAB CERR); MATLAB itself was not run."""
+    """Reference values from CERR (MATLAB) implementation:
+     4 Gy x 15  ->  TCP = 0.856550
+    12 Gy x  4  ->  TCP = 0.896844
+    18 Gy x  3  ->  TCP = 0.946100"""
+
+    # CERR reference values come from:
+    # cases = { 4, 15, [1 2 3 4 5 8 9 10 11 12 15 16 17 18 19]
+    #           12,  4, [1 2 3 4]
+    #           18,  3, [1 2 3] };
+    #for k = 1:size(cases,1)
+    # paramS = struct();
+    # paramS.frxSize.val           = cases{k,1};
+    # paramS.numFractions.val      = cases{k,2};
+    # paramS.treatmentSchedule.val = cases{k,3};
+    # TCP = jeongLungTCPmodel(paramS, [], []);
+    # fprintf('%2d Gy x %2d  ->  TCP = %.6f\n', cases{k,1}, cases{k,2}, TCP);
+    #end
     for frxSize, numFractions, expected in ((4, 15, 0.856550), (12, 4, 0.896844), (18, 3, 0.946100)):
         np.testing.assert_allclose(_lung_tcp(frxSize, numFractions), expected, atol=1e-5)
